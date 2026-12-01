@@ -1,8 +1,12 @@
+[![make.fun · token-radar-01](https://make.fun/badge/token-radar-01.svg)](https://make.fun/bounty/token-radar-01?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
+[![rank](https://make.fun/badge/token-radar-01/penningtonfdangelog-design/token-radar/rank.svg)](https://make.fun/bounty/token-radar-01/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
+[![reward](https://make.fun/badge/token-radar-01/penningtonfdangelog-design/token-radar/reward.svg)](https://make.fun/bounty/token-radar-01?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
+
 # Token Radar — Build the best token launch radar
 
 A radar for protocols that record no token yet: it ranks them by what a launch
-would be worth, and shows how to farm each one. Built for the make.fun bounty
-`token-radar-01` (deadline 2026-12-14 18:00 CST, $1,325 USDC).
+would be worth, and shows how to farm each one. Built for [make.fun's "Build the best token launch radar" bounty](https://make.fun/bounty/token-radar-01)
+(deadline 2026-12-14 18:00 CST, $1,325 USDC).
 
 ## What it is
 
