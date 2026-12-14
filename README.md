@@ -2,63 +2,67 @@
 [![rank](https://make.fun/badge/token-radar-01/penningtonfdangelog-design/token-radar/rank.svg)](https://make.fun/bounty/token-radar-01/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
 [![reward](https://make.fun/badge/token-radar-01/penningtonfdangelog-design/token-radar/reward.svg)](https://make.fun/bounty/token-radar-01?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
 
-# Token Radar — Build the best token launch radar
+# Token Radar — expected value = launch value × token odds
 
-A radar for protocols that record no token yet: it ranks them by what a launch
-would be worth, and shows how to farm each one. Built for [make.fun's "Build the best token launch radar" bounty](https://make.fun/bounty/token-radar-01)
-(deadline 2026-12-14 18:00 CST, $1,325 USDC).
+A radar for protocols that record no token yet: it ranks all 198 of them by
+expected launch value and shows how to farm each one. Built for
+[make.fun's "Build the best token launch radar" bounty](https://make.fun/bounty/token-radar-01)
+(deadline 2026-12-14 18:00 CST, $1,325 USDC). Model version **radar-4**.
 
 ## What it is
 
 `main.ts` (Node 22, standard library only) reads the sealed DefiLlama snapshot
-at `/input/snapshot.json`, scores every pre-token protocol with the **radar-3**
-model, and writes to `/output`:
+at `/input/snapshot.json`, fits two models on it in the program itself, and
+writes to `/output`:
 
-- `board.json` — 178 ranked rows: all 40 watchlist protocols plus all 138 other
-  rankable pre-token protocols below the $50M floor. Rankable excludes the
-  products the watchlist rule itself excludes (Bridge, Canonical Bridge, Liquid
-  Staking, Liquid Restaking, Restaked BTC, CEX, versioned pools, wrapped/staked
-  names, exchange prefixes). Each row carries its implied value, a token-odds
-  factor, a costed Farm / Marginal / Skip verdict, and a 7-step farm plan with
-  costs and times — every step written for that protocol, not templated.
-- `data.js` + `dashboard/` — a static, offline dashboard: sortable/filterable
-  board, a detail view for every protocol (model breakdown + farm plan), a
-  separate view of the protocols that already trade, the model's method, and an
-  integrity strip whose totals are summed from the snapshot and the board.
-- `screenshots/` — the board, a protocol detail view, and a filtered view.
+- `board.json` — 198 ranked rows: every rankable pre-token protocol (the 40
+  watchlist slugs plus 158 others, above and below the $50M floor). All 758
+  snapshot protocols are accounted for: 198 ranked + 416 already trading +
+  144 set aside (wrapped / bridged / staked / CEX / versioned / exchange
+  products of a token that already trades). Each row carries its launch
+  value, token-odds probability, expected value, an 80% held-out range, a
+  costed Farm / Marginal / Skip verdict, and an 8-step farm plan with costs
+  and times.
+- `data.js` + `dashboard/` — a static, offline dashboard: evidence strip with
+  the held-out numbers on the cover, the 758 accounting lanes, a
+  sortable/filterable board, a receipt-style detail view per protocol, the
+  method with fitted coefficients, self-checks recomputed in the browser, and
+  a browser refit of both models that must match the program's coefficients.
+- `screenshots/` — the board, a protocol detail view, and a filtered view
+  (Farm verdicts sorted by token odds).
 - `dossier.json` — built with `vendor/makefun-board.ts`, byte for byte as the
   scorer rebuilds it.
 
-## The model (radar-3)
+## The model (radar-4)
 
-No protocol name is ever special-cased. The implied value follows only from the
-snapshot's own figures:
+No protocol name is ever special-cased. Both models are fitted by the program
+on the snapshot it scores; nothing is hand-set.
 
-- **Category multiple**: the median market-cap/TVL of the category's live-token
-  protocols, winsorised to [0.01, 1.0], shrunk toward the global median with a
-  prior weight of 5, clamped to [0.05, 0.60]. Categories with no live sample use
-  the global median (0.169 on this snapshot).
-- **Token odds**: 0.75 + 0.50 × (live in category + 1) / (all in category + 2).
-  A category whose peers mostly trade scores up to 1.25×; one whose peers
-  mostly do not scores down to 0.75×.
-- **base** = TVL × multiple(category)
-- **growth** = 1 + clamp(7-day change, −50%, +150%) × 0.80
-- **maturity** = 0.55 + min(age, 1095 days) / 1095 × 0.55 (age unknown: 365 days)
-- **breadth** = 1 + min(chains − 1, 6) × 0.02
-- **implied value** = max(1, round(base × growth × maturity × breadth × token odds))
+- **Launch value** = `10^(7.125 + 0.390·(log10 TVL − 8) + 0.193·clamp(7d, −50%, +150%))`
+  — Huber regression (δ=0.5 dex) on the 92 eligible live-token protocols that
+  carry a market cap. A size curve, not TVL × a multiple: the exponent 0.39
+  means 100× the TVL is worth far less than 100× the launch. Category
+  residual offsets were tested and rejected — they worsened both held-out
+  checks.
+- **Token odds** = logistic over [peer rate, log age, log TVL, log chains,
+  7-day change, listed_at missing], ridge-fitted on the 442 eligible
+  protocols. Peer rate is the category's token share shrunk toward the global
+  rate with a prior of 5. A missing `listed_at` is its own feature: legacy
+  protocols DefiLlama never dated record a token far more often.
+- **Expected value** = launch value × token odds. Rank is by expected value.
 
-**Verdict** — Farm: implied value ≥ $20M and 7-day change ≥ −10%. Marginal:
-implied value ≥ $3M. Skip: below $3M. Break-even is the plan's gas plus active
-time priced at $15/hour. On this snapshot: 16 Farm, 78 Marginal, 84 Skip.
+**Held-out checks, computed by the program from the same snapshot** — token
+odds: 10-fold AUC 0.757, Brier 0.198 vs 0.247 for predicting the base rate
+(n=442). Launch value: walk-forward (train listed before 2025-01-06, test
+newer) median miss ×2.06, 45% within ×2 (n=29); pooled 10-fold median miss
+×3.47 (n=92). The 80% range on each row is ÷/× the 80th-percentile 10-fold
+miss factor. Launch values are genuinely hard to pin down; the dashboard
+shows the range instead of pretending otherwise.
 
-**Held-out checks, computed by the program from the same snapshot** —
-leave-one-out Brier 0.230 for predicting “records a token” from the category
-rate (n = 758; predicting the global rate for everyone scores 0.248).
-Walk-forward (trained on protocols listed before 2025-01-06, tested on the
-newer 323): Brier 0.319; median absolute log error of the implied value against
-market cap 1.540, within 2× for 26% (n = 31). The walk-forward numbers are
-weaker because newer protocols are mostly pre-token and the valuation sample is
-small — they are reported as a rough check, not a precise forecast.
+**Verdict** — Farm: expected value ≥ $10M, token odds ≥ 35%, 7-day change
+≥ −15%. Marginal: expected value ≥ $2M. Skip: the rest. On this snapshot:
+16 Farm, 125 Marginal, 57 Skip. Break-even is the plan's gas plus active
+time priced at $15/hour, also stated in basis points of expected value.
 
 “Records no token” means the snapshot records none for the protocol — it is
 not proof the protocol has none. An implied value is the model's claim about
@@ -76,10 +80,12 @@ bytes out, every run. It reads only the snapshot and writes only `/output`.
 
 ## Layout
 
-- `main.ts` — entrypoint: read, score, validate, write outputs, build dossier.
-- `lib/model.ts` — the snapshot parser, the radar-3 model, the farm plans.
+- `main.ts` — entrypoint: read, fit, score, validate, write outputs, build dossier.
+- `lib/model.ts` — snapshot parser, radar-4 fitting (Huber + logistic),
+  held-out validation, farm plans.
 - `vendor/makefun-board.ts` — make.fun's dossier library (vendored as instructed).
-- `dashboard/` — `index.html`, `app.css`, `app.js` (no network, no framework).
+- `dashboard/` — `index.html`, `app.css`, `app.js` (no network, no framework;
+  refits both models in the browser and self-checks against the board).
 - `screenshots/` — `1-board.jpg`, `2-detail.jpg`, `3-filtered.jpg`.
 - `LICENSE` — MIT.
 

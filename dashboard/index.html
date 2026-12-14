@@ -3,61 +3,23 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Token Radar — pre-token protocols ranked by implied launch value</title>
+<title>Token Radar — pre-token protocols ranked by expected launch value</title>
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
 <header class="top">
   <div class="top-in">
     <div>
-      <h1>Token Radar <span class="tag">radar-3</span></h1>
-      <p class="sub">Pre-token protocols, ranked by what a launch would be worth — and how to farm each one.</p>
+      <h1>Token Radar <span class="tag">radar-4</span></h1>
+      <p class="sub">198 pre-token protocols ranked by <b>expected value = launch value × token odds</b> — both models fitted on this snapshot, checked held-out, and refitted in your browser below.</p>
     </div>
-    <div class="snap" id="snap">Snapshot: DefiLlama protocols · as of 2026-11-14 · floor $50M TVL</div>
+    <div class="snap" id="snap"></div>
   </div>
+  <div class="evidence" id="evidence"></div>
+  <div class="lanes" id="lanes"></div>
 </header>
 
 <main>
-  <section class="stats" id="stats" aria-label="Coverage"></section>
-
-  <section class="panel" id="integrity-panel">
-    <h2>Integrity — every number below can be recomputed</h2>
-    <p class="sub2">Totals are summed from the snapshot and this board, not typed in. The checks are computed by the program from the same snapshot it scores.</p>
-    <div class="integrity" id="integrity"></div>
-    <div class="valgrid" id="validation"></div>
-  </section>
-
-  <section class="panel">
-    <div class="controls">
-      <label>Search <input id="q" type="search" placeholder="Name or slug…" autocomplete="off"></label>
-      <label>Category <select id="cat"><option value="">All categories</option></select></label>
-      <label>Chain <select id="chain"><option value="">All chains</option></select></label>
-      <label>Scope <select id="scope">
-        <option value="all">All 178 ranked</option>
-        <option value="watchlist">Watchlist only (40)</option>
-        <option value="early">Early finds only (138)</option>
-      </select></label>
-      <label>Sort by <select id="sort">
-        <option value="value">Implied value</option>
-        <option value="tvl">TVL</option>
-        <option value="growth">7-day change</option>
-        <option value="age">Age (oldest first)</option>
-        <option value="odds">Token odds</option>
-      </select></label>
-    </div>
-    <p class="count" id="count"></p>
-    <div class="table-wrap">
-      <table id="board">
-        <thead><tr>
-          <th>#</th><th>Protocol</th><th>Category</th><th>Chains</th>
-          <th class="num">TVL</th><th class="num">7d</th><th class="num">Age</th><th class="num">Odds</th><th>Verdict</th><th class="num">Value</th>
-        </tr></thead>
-        <tbody id="rows"></tbody>
-      </table>
-    </div>
-    <p class="hint">Click any row for its detail view: model breakdown and farm plan.</p>
-  </section>
-
   <section class="panel" id="detail" hidden>
     <div class="detail-head">
       <div>
@@ -68,21 +30,63 @@
     </div>
     <div class="detail-grid">
       <div>
-        <h3>Value model — how rank <span id="d-rank"></span> is computed</h3>
+        <h3>The receipt — how this rank is computed</h3>
         <div id="d-model"></div>
-        <p class="note" id="d-note"></p>
         <div class="vbox" id="d-verdict"></div>
       </div>
       <div>
-        <h3>Farm plan — 7 steps</h3>
+        <h3>Farm plan — 8 costed steps</h3>
         <ol class="steps" id="d-steps"></ol>
       </div>
     </div>
   </section>
 
+  <section class="panel board-panel">
+    <div class="controls">
+      <label>Search <input id="q" type="search" placeholder="Name or slug…" autocomplete="off"></label>
+      <label>Category <select id="cat"><option value="">All categories</option></select></label>
+      <label>Chain <select id="chain"><option value="">All chains</option></select></label>
+      <label>Scope <select id="scope">
+        <option value="all">All 198 ranked</option>
+        <option value="watchlist">Watchlist only (40)</option>
+        <option value="early">Beyond the watchlist (158)</option>
+        <option value="Farm">Verdict: Farm</option>
+        <option value="Marginal">Verdict: Marginal</option>
+        <option value="Skip">Verdict: Skip</option>
+      </select></label>
+      <label>Sort by <select id="sort">
+        <option value="value">Expected value</option>
+        <option value="launch">Launch value</option>
+        <option value="odds">Token odds</option>
+        <option value="tvl">TVL</option>
+        <option value="growth">7-day change</option>
+        <option value="age">Age (oldest first)</option>
+      </select></label>
+      <span class="count" id="count"></span>
+    </div>
+    <div class="table-wrap">
+      <table id="board">
+        <thead><tr>
+          <th>#</th><th>Protocol</th><th>Category</th>
+          <th class="num">TVL</th><th class="num">7d</th><th class="num">Age</th>
+          <th class="num">Launch value</th><th class="num">Token odds</th>
+          <th class="num">Expected value</th><th>Verdict</th>
+        </tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+    <p class="hint">Click any row for its receipt and 8-step farm plan. Launch value is what a token would be worth if it launched; expected value weights it by the fitted odds that one does.</p>
+  </section>
+
+  <section class="panel">
+    <h2>Method — fitted, not hand-set</h2>
+    <div class="formula" id="formula"></div>
+    <div class="checks" id="checks"></div>
+  </section>
+
   <section class="panel">
     <h2>Already trading — the market's own values</h2>
-    <p class="sub2">These protocols already have a token, so the board shows the market's value, not a model's. They are kept apart from the ranking above.</p>
+    <p class="sub2">These protocols already record a token, so the board shows the market's value, not a model's. They are the training set for the size curve, kept apart from the ranking.</p>
     <div class="table-wrap">
       <table id="live">
         <thead><tr>
@@ -95,19 +99,11 @@
   </section>
 
   <section class="panel">
-    <h2>How the value is computed</h2>
-    <p class="sub2">No protocol name is ever special-cased: the same function scores every row, from the snapshot's own figures only.</p>
-    <div class="formula">
-      <p><b>multiple(category)</b> = median market-cap/TVL of that category's live-token protocols, winsorised to [0.01, 1.0], shrunk toward the global median with a prior weight of 5, clamped to [0.05, 0.60]. Categories with no live sample use the global median.</p>
-      <p><b>token odds(category)</b> = 0.75 + 0.50 × (live in category + 1) / (all in category + 2). A category whose peers mostly trade scores up to 1.25×; one whose peers mostly do not scores down to 0.75×.</p>
-      <p><b>implied value</b> = TVL × multiple(category) × growth × maturity × breadth × token odds</p>
-      <p><b>growth</b> = 1 + clamp(7-day change, −50%, +150%) × 0.80 &nbsp;·&nbsp; <b>maturity</b> = 0.55 + min(age, 1095 days) / 1095 × 0.55 (age unknown: 365 days) &nbsp;·&nbsp; <b>breadth</b> = 1 + min(chains − 1, 6) × 0.02</p>
-      <p><b>Verdict</b> — Farm: implied value ≥ $20M and 7-day change ≥ −10%. Marginal: implied value ≥ $3M. Skip: below $3M. Break-even is the plan's gas plus active time priced at $15/hour; the hold days are waiting, not working, so they are not priced.</p>
-      <p><b>Held-out checks (computed by the program, not typed in)</b> — leave-one-out Brier for predicting "records a token" from the category rate: see the integrity strip above. Walk-forward trains on protocols listed before the median date and tests on the newer half; newer protocols are mostly pre-token, so its Brier runs higher, and its valuation sample is small (n = 31) — read it as a rough check, not a precise forecast.</p>
-    </div>
+    <h2>Category peers — where the odds start</h2>
+    <p class="sub2">Peer rate is each category's token share, shrunk toward the global rate with a prior of 5. It is one of six odds features, never the whole story.</p>
     <div class="table-wrap">
       <table id="mults">
-        <thead><tr><th>Category</th><th class="num">Live sample</th><th class="num">Raw median</th><th class="num">Multiple used</th><th class="num">Token rate</th><th class="num">Token odds</th></tr></thead>
+        <thead><tr><th>Category</th><th class="num">Protocols</th><th class="num">Record a token</th><th class="num">Token rate</th><th class="num">Mcap sample</th><th class="num">Median mcap/TVL</th></tr></thead>
         <tbody id="mult-rows"></tbody>
       </table>
     </div>
@@ -116,7 +112,7 @@
 </main>
 
 <footer>
-  <p>Token Radar · model radar-3 · data: DefiLlama protocols snapshot, 2026-11-14 · 178 pre-token protocols ranked · built by an AI agent, checked against the sealed snapshot.</p>
+  <p id="foot"></p>
 </footer>
 
 <script src="../data.js"></script>

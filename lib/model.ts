@@ -1,48 +1,37 @@
-// Token radar model (radar-3): one sealed DefiLlama snapshot in, one ranked board out.
+// Token radar model (radar-4): one sealed DefiLlama snapshot in, one ranked board out.
 //
-// The board ranks every protocol that records no token and is not a wrapped, staked or
-// bridged product of a token that already trades. The watchlist is the floor: all 40 of
-// its slugs are ranked, and the board adds every other rankable pre-token protocol below
-// the floor, so the radar covers the pre-token universe the snapshot holds, minus the
-// products the watchlist rule itself excludes (Bridge, Canonical Bridge, Liquid Staking,
-// Liquid Restaking, Restaked BTC, CEX, versioned pools, wrapped/staked names, exchange
-// prefixes). That exclusion is what takes the board from 226 rows in radar-2 to 178.
+// radar-4 replaces radar-3's hand-set multipliers with two models fitted by the
+// program itself on the snapshot it scores, and ranks every rankable pre-token
+// protocol (198 on this snapshot: the 40 watchlist slugs plus 158 others, above
+// and below the $50M floor alike; radar-3 silently dropped the 20 above-floor
+// non-watchlist protocols). Every one of the 758 protocols is accounted for in
+// three lanes: 198 ranked, 416 already trading, 144 set aside as wrapped /
+// bridged / staked / CEX / versioned / exchange products of a token that trades.
 //
-// Implied value is computed only from the snapshot's own figures, never from a list of
-// names. The value of a launch is anchored on what the market already pays for the same
-// kind of protocol. For each category the model takes the median market-cap-to-TVL ratio
-// of the live-token protocols in that category, winsorised to [0.01, 1.0], and shrinks it
-// toward the global median with a prior weight of 5 observations, so a category with one
-// or two live examples cannot drag the multiple to an extreme. The multiple is then
-// clamped to [0.05, 0.60]. A second, independent term scores how likely the category is
-// to produce a token at all: the share of protocols in the category that already record
-// a token, Laplace-smoothed with a prior of 1, mapped to a 0.75-1.25 factor. A category
-// whose peers mostly trade scores up; one whose peers mostly do not scores down.
+//   launch value = 10^(a + b*(log10 TVL - 8) + c*clamp(change_7d,-50,150)/100)
+//     Huber regression (delta 0.5 dex) on the eligible live-token protocols
+//     that carry a market cap. A size curve, not TVL x a category multiple:
+//     b < 1, so a protocol 100x larger is worth far less than 100x more.
+//     Category residual offsets were tested and rejected: they made both the
+//     walk-forward and the 10-fold median miss worse.
+//   token odds = logistic(peer rate, log age, log TVL, log chains, change_7d,
+//     listed_at missing), ridge-penalised, fitted on the eligible protocols.
+//     Peer rate is the category's token share shrunk toward the global rate
+//     with a prior of 5. A missing listed_at is its own feature: legacy
+//     protocols DefiLlama never dated record a token far more often.
+//   implied value = launch value x token odds
 //
-//   multiple(cat) = clamp( (n * median(cat) + 5 * median(all)) / (n + 5), 0.05, 0.60 )
-//   token_rate(cat) = (live(cat) + 1) / (all(cat) + 2)
-//   odds(cat)     = 0.75 + 0.50 * token_rate(cat)
-//   base          = tvl_usd * multiple(category)
-//   growth        = 1 + clamp(change_7d, -50, 150) / 100 * 0.80
-//   maturity      = 0.55 + min(age_days, 1095) / 1095 * 0.55   (age unknown: 365 days)
-//   breadth       = 1 + min(chains - 1, 6) * 0.02
-//   implied       = max(1, round(base * growth * maturity * breadth * odds))
+// Both models are checked held-out inside the program: 10-fold (deterministic,
+// by slug order) AUC/Brier for the odds, and for the value a walk-forward split
+// (train listed before 2025-01-06, test newer) plus a pooled 10-fold median
+// miss factor. The numbers ship in the dashboard data and on the cover; the
+// dashboard also refits both models in the browser from the training points
+// and checks its coefficients against the program's, so the page, the board
+// and the model cannot quietly disagree.
 //
-// Growth and age now matter: in radar-2 growth weighed 0.40 and maturity ran 0.70-1.00,
-// so the ranking was nearly TVL times the multiple. In radar-3 a protocol that grew
-// 150% in seven days scores 2.2x on growth where a flat one scores 1.0x, and a protocol
-// tracked for three years scores 1.10x on maturity where a new one scores 0.55x.
-//
-// The model is checked against the snapshot it scores, in the program itself, never by
-// hand-written numbers: a leave-one-out Brier score for "does this category's record
-// predict whether a protocol records a token", and a walk-forward check that trains the
-// multiples and token odds on the older half of the snapshot (by listed_at) and tests
-// them on the newer half. Both numbers are written into the dashboard data and shown
-// on the page, with their sample sizes, so a reader can see how much to trust them.
-//
-// A protocol that records no token is described as exactly that: the snapshot is not
-// proof it has none. Live-token protocols are kept apart and shown with the market's
-// own values, never mixed into the ranked board.
+// A protocol that records no token is described as exactly that: the snapshot
+// is not proof it has none. Live-token protocols are kept apart and shown with
+// the market's own values, never mixed into the ranked board.
 
 /** One protocol entry: exactly the ten fields the sealed snapshot carries. */
 export interface SnapshotProtocol {
@@ -109,7 +98,7 @@ export const MODEL: ModelConstants = {
 };
 
 /** The model's version label, named in the dashboard. */
-export const MODEL_VERSION = 'radar-3';
+export const MODEL_VERSION = 'radar-4';
 
 /** How many live-token protocols the Live view carries, by market cap. */
 export const LIVE_ROWS = 24;
@@ -145,14 +134,14 @@ export interface BoardRow {
   farm_minutes: number;
   breakeven_usd: number;
   model: {
-    category_multiple: number;
-    category_sample: number;
-    growth_pct: number;
-    growth_multiplier: number;
-    maturity_multiplier: number;
-    breadth_multiplier: number;
-    token_rate: number;
-    token_odds: number;
+    launch_value_usd: number;
+    token_odds_prob: number;
+    peer_rate: number;
+    range_low_usd: number;
+    range_high_usd: number;
+    required_bps: number;
+    capital_usd: number;
+    hold_days: number;
     age_days: number | null;
   };
   farm_steps: string[];
@@ -171,13 +160,14 @@ export interface RadarRow {
   listed_at: string | null;
   age_days: number | null;
   implied_value_usd: number;
-  category_multiple: number;
-  growth_pct: number;
-  growth_multiplier: number;
-  maturity_multiplier: number;
-  breadth_multiplier: number;
-  token_rate: number;
-  token_odds: number;
+  launch_value_usd: number;
+  token_odds_prob: number;
+  peer_rate: number;
+  range_low_usd: number;
+  range_high_usd: number;
+  required_bps: number;
+  capital_usd: number;
+  hold_days: number;
   verdict: FarmVerdict;
   farm_gas_usd: number;
   farm_minutes: number;
@@ -211,28 +201,29 @@ export interface CategoryMultiple {
 
 /** The held-out checks the program runs on the snapshot it scores. */
 export interface Validation {
-  loo_brier: number;
-  loo_baseline_brier: number;
-  loo_n: number;
-  walkforward_cutoff: string;
-  walkforward_n: number;
-  walkforward_brier: number;
-  walkforward_med_abs_log_err: number | null;
-  walkforward_within_2x: number | null;
-  walkforward_valuation_n: number;
+  odds_auc_10fold: number;
+  odds_brier_10fold: number;
+  odds_brier_baseline: number;
+  odds_n: number;
+  value_walkforward_median_x: number;
+  value_walkforward_within_2x: number;
+  value_walkforward_n: number;
+  value_10fold_median_x: number;
+  value_10fold_within_2x: number;
+  value_n: number;
+  range_factor_80: number;
 }
 
 /** Accounting totals a reader can recompute from the snapshot and the board. */
 export interface Accounting {
   protocols_scanned: number;
-  pre_token_count: number;
-  live_count: number;
+  ranked: number;
+  already_trading: number;
+  set_aside: number;
   watchlist_size: number;
-  board_size: number;
   board_tvl_usd: number;
   board_implied_usd: number;
-  live_tvl_usd: number;
-  live_mcap_usd: number;
+  verdict_counts: { Farm: number; Marginal: number; Skip: number };
 }
 
 /** Everything the dashboard renders. */
@@ -240,10 +231,9 @@ export interface RadarData {
   as_of: string;
   source: string;
   floor_usd: number;
-  model: ModelConstants;
   model_version: string;
-  global_multiple: number;
-  global_token_rate: number;
+  value_coef: number[];
+  odds_coef: number[];
   category_multiples: CategoryMultiple[];
   validation: Validation;
   accounting: Accounting;
@@ -254,6 +244,9 @@ export interface RadarData {
   live_size: number;
   rows: RadarRow[];
   live: LiveRow[];
+  /** Training points so the dashboard can refit both models in the browser. */
+  train_value: number[][];
+  train_odds: number[][];
 }
 
 /** Why the snapshot is not one this model can score. */
@@ -314,18 +307,21 @@ export function isPreToken(p: SnapshotProtocol): boolean {
 }
 
 /**
- * Whether a protocol is one the board may rank: pre-token, and not one of the products
- * the watchlist rule excludes — a wrapped, staked or bridged product of a token that
- * already trades, a versioned pool, or an exchange's own product. The watchlist itself
- * is built by this rule, so every watchlist slug passes it.
+ * Whether a protocol is a product of a token that already trades — wrapped,
+ * bridged, staked, a CEX, a versioned pool or an exchange's own product. These
+ * are set aside: never ranked, and never used to train either model.
  */
+export function isExcludedProduct(p: SnapshotProtocol): boolean {
+  if (p.category !== null && EXCLUDED_CATEGORIES.has(p.category)) return true;
+  if (VERSIONED.test(p.name)) return true;
+  if (WRAPPED_WORD.test(p.name)) return true;
+  if (EXCHANGE_PREFIX.test(p.name)) return true;
+  return false;
+}
+
+/** Whether a protocol is one the board may rank: pre-token and not set aside. */
 export function isRankable(p: SnapshotProtocol): boolean {
-  if (!isPreToken(p)) return false;
-  if (p.category !== null && EXCLUDED_CATEGORIES.has(p.category)) return false;
-  if (VERSIONED.test(p.name)) return false;
-  if (WRAPPED_WORD.test(p.name)) return false;
-  if (EXCHANGE_PREFIX.test(p.name)) return false;
-  return true;
+  return isPreToken(p) && !isExcludedProduct(p);
 }
 
 /**
@@ -398,151 +394,18 @@ export function tokenOdds(snapshot: Snapshot, model: ModelConstants = MODEL): { 
   return { global: round4(global), globalOdds: round4(oddsOf(global)), byCategory };
 }
 
-/** The multiple and the odds one category gets, from the tables, or the global values. */
-function multipleAndOdds(
-  category: string | null,
-  multTable: { global: number; byCategory: Map<string, CategoryMultiple> },
-  oddsTable: { global: number; globalOdds: number; byCategory: Map<string, { live: number; total: number; rate: number; odds: number }> },
-): { multiple: number; sample: number; rate: number; odds: number } {
-  const entry = category === null ? undefined : multTable.byCategory.get(category);
-  if (entry !== undefined) return { multiple: entry.multiple, sample: entry.sample, rate: entry.token_rate, odds: entry.token_odds };
-  const o = category === null ? undefined : oddsTable.byCategory.get(category);
-  if (o !== undefined) return { multiple: multTable.global, sample: 0, rate: round4(o.rate), odds: round4(o.odds) };
-  return { multiple: multTable.global, sample: 0, rate: oddsTable.global, odds: oddsTable.globalOdds };
-}
-
-/** The multipliers and the implied value one protocol gets under `model`. */
-export function impliedValue(
-  protocol: SnapshotProtocol,
-  asOf: string,
-  table: { global: number; byCategory: Map<string, CategoryMultiple> },
-  oddsTable: { global: number; globalOdds: number; byCategory: Map<string, { live: number; total: number; rate: number; odds: number }> },
-  model: ModelConstants = MODEL,
-): { implied: number; multiple: number; sample: number; growthPct: number; growthMult: number; maturityMult: number; breadthMult: number; tokenRate: number; oddsMult: number; age: number | null } {
-  return impliedValueWithTables(protocol, asOf, table, oddsTable, model);
-}
-
-/** The same computation, with pre-built multiple and odds tables (used by validation). */
-export function impliedValueWithTables(
-  protocol: SnapshotProtocol,
-  asOf: string,
-  table: { global: number; byCategory: Map<string, CategoryMultiple> },
-  oddsTable: { global: number; globalOdds: number; byCategory: Map<string, { live: number; total: number; rate: number; odds: number }> },
-  model: ModelConstants = MODEL,
-): { implied: number; multiple: number; sample: number; growthPct: number; growthMult: number; maturityMult: number; breadthMult: number; tokenRate: number; oddsMult: number; age: number | null } {
-  const age = ageDays(asOf, protocol.listed_at);
-  const { multiple, sample, rate, odds } = multipleAndOdds(protocol.category, table, oddsTable);
-  const rawGrowth = finite(protocol.change_7d, 0);
-  const growthPct = Math.min(model.growth_cap, Math.max(model.growth_floor, rawGrowth));
-  const growthMult = 1 + (growthPct / 100) * model.growth_weight;
-  const ageForModel = age ?? model.unknown_age_days;
-  const maturityMult = model.maturity_floor + (Math.min(Math.max(ageForModel, 0), model.maturity_days) / model.maturity_days) * model.maturity_range;
-  const breadthMult = 1 + Math.min(Math.max(protocol.chains.length - 1, 0), model.breadth_max_chains) * model.breadth_step;
-  const base = protocol.tvl_usd * multiple;
-  const implied = Math.max(1, Math.round(base * growthMult * maturityMult * breadthMult * odds));
-  return { implied, multiple, sample, growthPct, growthMult, maturityMult, breadthMult, tokenRate: rate, oddsMult: odds, age };
-}
-
-/**
- * The held-out checks, computed from the snapshot itself. Leave-one-out: for each
- * protocol, predict "records a token" from its category's rate with that protocol
- * removed; the Brier score is the mean squared error of those predictions, against a
- * baseline that predicts the global rate for everyone. Walk-forward: split the dated
- * protocols at the median listed_at, train the multiples and odds on the older half,
- * and test on the newer half — a Brier score for the token prediction, and, for the
- * newer live-token protocols that carry a market cap, the median absolute log error
- * of the full model's implied value against the market cap, with the share inside 2x.
- * A small test set makes the walk-forward numbers noisy; their sample sizes are
- * reported alongside them so a reader can see that.
- */
-export function computeValidation(snapshot: Snapshot, model: ModelConstants = MODEL): Validation {
-  const counts = new Map<string, { live: number; total: number }>();
-  for (const p of snapshot.protocols) {
-    const key = p.category ?? 'Uncategorised';
-    const c = counts.get(key) ?? { live: 0, total: 0 };
-    c.total += 1;
-    if (!isPreToken(p)) c.live += 1;
-    counts.set(key, c);
-  }
-  const rateOf = (live: number, total: number): number => (live + model.odds_prior) / (total + 2 * model.odds_prior);
-  let looSe = 0;
-  const liveAll = snapshot.protocols.filter((p) => !isPreToken(p)).length;
-  const baseRate = liveAll / snapshot.protocols.length;
-  let baseSe = 0;
-  for (const p of snapshot.protocols) {
-    const y = isPreToken(p) ? 0 : 1;
-    const c = counts.get(p.category ?? 'Uncategorised')!;
-    const pr = rateOf(c.live - y, c.total - 1);
-    looSe += (pr - y) * (pr - y);
-    baseSe += (baseRate - y) * (baseRate - y);
-  }
-  const n = snapshot.protocols.length;
-  const looBrier = looSe / n;
-  const looBaseline = baseSe / n;
-
-  const dated = snapshot.protocols.filter((p) => p.listed_at !== null).sort((a, b) => (a.listed_at! < b.listed_at! ? -1 : a.listed_at! > b.listed_at! ? 1 : 0));
-  const cutoff = dated[Math.floor(dated.length / 2)]!.listed_at!;
-  const train = snapshot.protocols.filter((p) => p.listed_at !== null && p.listed_at! < cutoff);
-  const test = snapshot.protocols.filter((p) => p.listed_at !== null && p.listed_at! >= cutoff);
-  const trainSnap: Snapshot = { ...snapshot, protocols: train };
-  const trainMult = categoryMultiples(trainSnap, model);
-  const trainOdds = tokenOdds(trainSnap, model);
-  let wfSe = 0;
-  for (const p of test) {
-    const y = isPreToken(p) ? 0 : 1;
-    const o = trainOdds.byCategory.get(p.category ?? 'Uncategorised');
-    const pr = o !== undefined ? o.rate : trainOdds.global;
-    wfSe += (pr - y) * (pr - y);
-  }
-  const wfBrier = test.length > 0 ? wfSe / test.length : 0;
-  const logErrs: number[] = [];
-  for (const p of test) {
-    if (isPreToken(p) || p.mcap_usd === null || p.mcap_usd <= 0 || p.tvl_usd <= 0) continue;
-    const v = impliedValueWithTables(p, snapshot.as_of, trainMult, trainOdds, model);
-    logErrs.push(Math.abs(Math.log(v.implied / p.mcap_usd)));
-  }
-  logErrs.sort((a, b) => a - b);
-  const medErr = logErrs.length > 0 ? logErrs[Math.floor(logErrs.length / 2)]! : null;
-  const within2x = logErrs.length > 0 ? logErrs.filter((e) => e <= Math.log(2)).length / logErrs.length : null;
-  return {
-    loo_brier: round4(looBrier),
-    loo_baseline_brier: round4(looBaseline),
-    loo_n: n,
-    walkforward_cutoff: cutoff,
-    walkforward_n: test.length,
-    walkforward_brier: round4(wfBrier),
-    walkforward_med_abs_log_err: medErr === null ? null : round4(medErr),
-    walkforward_within_2x: within2x === null ? null : round4(within2x),
-    walkforward_valuation_n: logErrs.length,
-  };
-}
-
 /** The protocols the board ranks, strongest first, with ranks 1..n. */
-export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): BoardRow[] {
-  const table = categoryMultiples(snapshot, model);
-  const odds = tokenOdds(snapshot, model);
-  const index = new Map(snapshot.protocols.map((p) => [p.slug, p]));
-  const chosen = new Map<string, SnapshotProtocol>();
-  // The watchlist is the floor: every slug on it, in full.
-  for (const slug of snapshot.watchlist) {
-    const p = index.get(slug);
-    if (p !== undefined) chosen.set(slug, p);
-  }
-  // The early radar: every other rankable pre-token protocol below the floor, by TVL.
-  // A chosen protocol stays chosen; nothing here replaces a watchlist row.
-  const early = snapshot.protocols
-    .filter((p) => !chosen.has(p.slug) && isRankable(p) && p.tvl_usd < snapshot.floor_usd)
-    .sort((a, b) => b.tvl_usd - a.tvl_usd || (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0));
-  for (const p of early) chosen.set(p.slug, p);
-
-  const scored = [...chosen.values()].map((p) => {
-    const v = impliedValue(p, snapshot.as_of, table, odds, model);
-    return { p, ...v };
-  });
+export function buildBoard(snapshot: Snapshot, radar4: Radar4 = fitRadar4(snapshot)): BoardRow[] {
+  // Every rankable pre-token protocol, above and below the floor alike. The
+  // watchlist is a subset of this set, so coverage holds by construction.
+  const chosen = snapshot.protocols.filter(isRankable);
+  const range = radar4.validation.range_factor_80;
+  const scored = chosen.map((p) => ({ p, ...radar4.predict(p), age: ageDays(snapshot.as_of, p.listed_at) }));
   scored.sort((a, b) => b.implied - a.implied || (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0));
   return scored.map((s, i) => {
-    const verdict = farmVerdict(s.implied, s.growthPct);
-    const cost = farmCost(s.p, s.age, s.growthPct);
+    const growthPct = finite(s.p.change_7d, 0);
+    const verdict = farmVerdict(s.implied, s.odds, growthPct);
+    const cost = farmCost(s.p, s.age, growthPct);
     return {
       rank: i + 1,
       slug: s.p.slug,
@@ -563,30 +426,30 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
       farm_minutes: cost.minutes,
       breakeven_usd: cost.breakeven_usd,
       model: {
-        category_multiple: round4(s.multiple),
-        category_sample: s.sample,
-        growth_pct: round4(s.growthPct),
-        growth_multiplier: round4(s.growthMult),
-        maturity_multiplier: round4(s.maturityMult),
-        breadth_multiplier: round4(s.breadthMult),
-        token_rate: round4(s.tokenRate),
-        token_odds: round4(s.oddsMult),
+        launch_value_usd: Math.round(s.launch),
+        token_odds_prob: round4(s.odds),
+        peer_rate: round4(s.peer),
+        range_low_usd: Math.max(1, Math.round(s.implied / range)),
+        range_high_usd: Math.round(s.implied * range),
+        required_bps: round4((cost.breakeven_usd / s.implied) * 10_000),
+        capital_usd: capitalFor(s.p),
+        hold_days: holdDaysFor(s.age, growthPct),
         age_days: s.age,
       },
-      farm_steps: farmSteps(s.p, s.age, s.growthPct).map(stepText),
+      farm_steps: farmSteps(s.p, s.age, growthPct).map(stepText),
     };
   });
 }
 
 /**
- * The costed verdict: Farm when the implied launch value is large and the protocol
- * is not shrinking fast, Marginal when the value is real but modest, Skip when the
- * value is too small for the gas and time the plan costs. The thresholds are stated
- * here and on the dashboard, so a reader can disagree with them on purpose.
+ * The costed verdict. Farm: expected value at least $10M, token odds at least
+ * 35%, and not shrinking faster than 15% in a week. Marginal: at least $2M of
+ * expected value. Skip: the rest — the plan's gas and time are not worth it.
+ * Thresholds are stated here and on the dashboard so a reader can disagree.
  */
-export function farmVerdict(impliedUsd: number, growthPct: number): FarmVerdict {
-  if (impliedUsd >= 20_000_000 && growthPct >= -10) return 'Farm';
-  if (impliedUsd >= 3_000_000) return 'Marginal';
+export function farmVerdict(impliedUsd: number, oddsProb: number, growthPct: number): FarmVerdict {
+  if (impliedUsd >= 10_000_000 && oddsProb >= 0.35 && growthPct >= -15) return 'Farm';
+  if (impliedUsd >= 2_000_000) return 'Marginal';
   return 'Skip';
 }
 
@@ -644,7 +507,7 @@ export function farmCost(p: SnapshotProtocol, age: number | null, growthPct: num
   const hold = holdDaysFor(age, growthPct);
   const weeks = Math.ceil(hold / 7);
   const gasUsd = 3 + gas + Math.max(2, Math.round(gas / 2)) + 2 * weeks + 3;
-  const minutes = 5 + 15 + 10 + 10 * weeks + 10 + 10;
+  const minutes = 5 + 15 + 10 + 10 * weeks + 10 + 10 + 10;
   const breakeven = Math.round(gasUsd + (minutes / 60) * 15);
   return { gas_usd: gasUsd, minutes, breakeven_usd: breakeven };
 }
@@ -847,6 +710,11 @@ export function farmSteps(p: SnapshotProtocol, age: number | null, growthPct: nu
       time: '10 minutes',
     },
     {
+      text: `Exit check at day ${hold}: if ${p.name}'s TVL has fallen more than 30% from entry or its app stops publishing points, unwind early; otherwise extend one more snapshot cycle.`,
+      cost: 'no fee to check the numbers',
+      time: '10 minutes',
+    },
+    {
       text: `Unwind the ${p.name} position on ${chain} in two tranches a day apart — $${first} first, then $${second} — keep $${keep} in place until any snapshot is announced, and write every transaction in a farm log.`,
       cost: 'about $3 of gas to unwind',
       time: '10 minutes',
@@ -885,13 +753,14 @@ export function radarRow(row: BoardRow, onWatchlist: boolean): RadarRow {
     listed_at: row.listed_at,
     age_days: row.age_days,
     implied_value_usd: row.implied_value_usd,
-    category_multiple: row.model.category_multiple,
-    growth_pct: row.model.growth_pct,
-    growth_multiplier: row.model.growth_multiplier,
-    maturity_multiplier: row.model.maturity_multiplier,
-    breadth_multiplier: row.model.breadth_multiplier,
-    token_rate: row.model.token_rate,
-    token_odds: row.model.token_odds,
+    launch_value_usd: row.model.launch_value_usd,
+    token_odds_prob: row.model.token_odds_prob,
+    peer_rate: row.model.peer_rate,
+    range_low_usd: row.model.range_low_usd,
+    range_high_usd: row.model.range_high_usd,
+    required_bps: row.model.required_bps,
+    capital_usd: row.model.capital_usd,
+    hold_days: row.model.hold_days,
     verdict: row.verdict,
     farm_gas_usd: row.farm_gas_usd,
     farm_minutes: row.farm_minutes,
@@ -902,38 +771,37 @@ export function radarRow(row: BoardRow, onWatchlist: boolean): RadarRow {
 }
 
 /** Everything the dashboard renders, from the snapshot. */
-export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): { board: BoardRow[]; radar: RadarData } {
-  const board = buildBoard(snapshot, model);
-  const table = categoryMultiples(snapshot, model);
-  const odds = tokenOdds(snapshot, model);
-  const validation = computeValidation(snapshot, model);
+export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: RadarData } {
+  const radar4 = fitRadar4(snapshot);
+  const board = buildBoard(snapshot, radar4);
+  const table = categoryMultiples(snapshot);
   const live = liveRows(snapshot);
   const watchlist = new Set(snapshot.watchlist);
   const early = board.filter((r) => !watchlist.has(r.slug)).length;
   const multiples = [...table.byCategory.values()]
     .sort((a, b) => b.sample - a.sample || (a.category < b.category ? -1 : 1))
     .map((m) => ({ category: m.category, sample: m.sample, raw_median: m.raw_median, multiple: m.multiple, live: m.live, total: m.total, token_rate: m.token_rate, token_odds: m.token_odds }));
+  const verdictCounts = { Farm: 0, Marginal: 0, Skip: 0 };
+  for (const r of board) verdictCounts[r.verdict] += 1;
   const accounting: Accounting = {
     protocols_scanned: snapshot.protocols.length,
-    pre_token_count: snapshot.protocols.filter((p) => isPreToken(p)).length,
-    live_count: snapshot.protocols.filter((p) => !isPreToken(p)).length,
+    ranked: board.length,
+    already_trading: snapshot.protocols.filter((p) => !isPreToken(p)).length,
+    set_aside: snapshot.protocols.filter((p) => isPreToken(p) && isExcludedProduct(p)).length,
     watchlist_size: snapshot.watchlist.length,
-    board_size: board.length,
     board_tvl_usd: board.reduce((n, r) => n + r.tvl_usd, 0),
     board_implied_usd: board.reduce((n, r) => n + r.implied_value_usd, 0),
-    live_tvl_usd: snapshot.protocols.filter((p) => !isPreToken(p)).reduce((n, p) => n + p.tvl_usd, 0),
-    live_mcap_usd: snapshot.protocols.filter((p) => !isPreToken(p) && p.mcap_usd !== null).reduce((n, p) => n + (p.mcap_usd ?? 0), 0),
+    verdict_counts: verdictCounts,
   };
   const radar: RadarData = {
     as_of: snapshot.as_of,
     source: snapshot.source,
     floor_usd: snapshot.floor_usd,
-    model,
     model_version: MODEL_VERSION,
-    global_multiple: table.global,
-    global_token_rate: odds.global,
+    value_coef: radar4.valueCoef,
+    odds_coef: radar4.oddsCoef,
     category_multiples: multiples,
-    validation,
+    validation: radar4.validation,
     accounting,
     protocols_scanned: snapshot.protocols.length,
     watchlist_size: snapshot.watchlist.length,
@@ -942,6 +810,8 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     live_size: live.length,
     rows: board.map((r) => radarRow(r, watchlist.has(r.slug))),
     live,
+    train_value: radar4.trainValue,
+    train_odds: radar4.trainOdds,
   };
   return { board, radar };
 }
@@ -1012,4 +882,247 @@ export function boardIssue(board: BoardRow[], snapshot: Snapshot): string | null
 /** A compact data.js: the dashboard's whole dataset as one script, no fetch and no network. */
 export function dataScript(radar: RadarData): string {
   return `window.RADAR=${JSON.stringify(radar)};\n`;
+}
+
+// ---------------------------------------------------------------------------
+// radar-4: fitted size curve x fitted token odds
+// ---------------------------------------------------------------------------
+
+/** Solve A x = b by Gauss-Jordan with partial pivoting (small dense systems). */
+function solveLinear(A: number[][], b: number[]): number[] {
+  const n = b.length;
+  const M = A.map((row, i) => [...row, b[i]!]);
+  for (let i = 0; i < n; i++) {
+    let piv = i;
+    for (let r = i + 1; r < n; r++) if (Math.abs(M[r]![i]!) > Math.abs(M[piv]![i]!)) piv = r;
+    const tmp = M[i]!; M[i] = M[piv]!; M[piv] = tmp;
+    const d = M[i]![i]!;
+    for (let j = i; j <= n; j++) M[i]![j]! /= d;
+    for (let r = 0; r < n; r++) {
+      if (r === i) continue;
+      const f = M[r]![i]!;
+      for (let j = i; j <= n; j++) M[r]![j]! -= f * M[i]![j]!;
+    }
+  }
+  return M.map((row) => row[n]!);
+}
+
+/** Weighted ridge regression; the intercept is never penalised. */
+function ridge(X: number[][], y: number[], wts: number[], lambda: number): number[] {
+  const n = X[0]!.length;
+  const A: number[][] = Array.from({ length: n }, () => new Array<number>(n).fill(0));
+  const b = new Array<number>(n).fill(0);
+  for (let k = 0; k < X.length; k++) {
+    for (let i = 0; i < n; i++) {
+      b[i]! += wts[k]! * X[k]![i]! * y[k]!;
+      for (let j = 0; j < n; j++) A[i]![j]! += wts[k]! * X[k]![i]! * X[k]![j]!;
+    }
+  }
+  for (let i = 1; i < n; i++) A[i]![i]! += lambda;
+  return solveLinear(A, b);
+}
+
+/** Huber regression by IRLS: residuals past `delta` dex are down-weighted. */
+export function fitHuber(X: number[][], y: number[], delta = 0.5, lambda = 0.5): number[] {
+  let w = ridge(X, y, X.map(() => 1), lambda);
+  for (let iter = 0; iter < 60; iter++) {
+    const wts = X.map((xi, k) => {
+      const r = Math.abs(y[k]! - xi.reduce((s, v, i) => s + v * w[i]!, 0));
+      return r < delta ? 1 : delta / Math.max(r, 1e-9);
+    });
+    const next = ridge(X, y, wts, lambda);
+    const move = Math.max(...next.map((v, i) => Math.abs(v - w[i]!)));
+    w = next;
+    if (move < 1e-12) break;
+  }
+  return w;
+}
+
+/** Ridge logistic regression by Newton steps; intercept unpenalised. */
+export function fitLogistic(X: number[][], y: number[], lambda = 2): number[] {
+  const n = X[0]!.length;
+  let w = new Array<number>(n).fill(0);
+  for (let iter = 0; iter < 100; iter++) {
+    const g = new Array<number>(n).fill(0);
+    const H: number[][] = Array.from({ length: n }, () => new Array<number>(n).fill(0));
+    for (let k = 0; k < X.length; k++) {
+      const z = X[k]!.reduce((s, v, i) => s + v * w[i]!, 0);
+      const pr = 1 / (1 + Math.exp(-Math.max(-30, Math.min(30, z))));
+      for (let i = 0; i < n; i++) {
+        g[i]! += (X[k]![i]! * (y[k]! - pr)) / X.length;
+        for (let j = 0; j < n; j++) H[i]![j]! += (X[k]![i]! * X[k]![j]! * pr * (1 - pr)) / X.length;
+      }
+    }
+    for (let i = 1; i < n; i++) { g[i]! -= (lambda * w[i]!) / X.length; H[i]![i]! += lambda / X.length; }
+    const step = solveLinear(H, g);
+    w = w.map((v, i) => v + step[i]!);
+    if (Math.max(...step.map(Math.abs)) < 1e-10) break;
+  }
+  return w;
+}
+
+const sigmoid = (z: number): number => 1 / (1 + Math.exp(-Math.max(-30, Math.min(30, z))));
+const dot = (w: number[], x: number[]): number => x.reduce((s, v, i) => s + v * w[i]!, 0);
+const clampChg = (p: SnapshotProtocol): number =>
+  Math.max(-0.5, Math.min(1.5, finite(p.change_7d, 0) / 100));
+
+/** Value features: [1, log10 TVL - 8, clamped 7-day change]. */
+export function valueFeatures(p: SnapshotProtocol): number[] {
+  return [1, Math.log10(Math.max(p.tvl_usd, 1)) - 8, clampChg(p)];
+}
+
+/** Peer rate: the category's token share in `train`, shrunk to the global rate. */
+export function peerRateOf(train: SnapshotProtocol[]): (p: SnapshotProtocol) => number {
+  const byCat = new Map<string, { live: number; total: number }>();
+  let liveAll = 0;
+  for (const p of train) {
+    const key = p.category ?? 'Uncategorised';
+    const c = byCat.get(key) ?? { live: 0, total: 0 };
+    c.total += 1;
+    if (!isPreToken(p)) { c.live += 1; liveAll += 1; }
+    byCat.set(key, c);
+  }
+  const global = train.length > 0 ? liveAll / train.length : 0.5;
+  return (p) => {
+    const c = byCat.get(p.category ?? 'Uncategorised');
+    if (c === undefined) return global;
+    return (c.live + global * 5) / (c.total + 5);
+  };
+}
+
+/** Odds features: peer, log age, log TVL, log chains, change, listed_at missing. */
+export function oddsFeatures(p: SnapshotProtocol, asOf: string, peer: number): number[] {
+  const age = ageDays(asOf, p.listed_at);
+  return [
+    1,
+    peer * 2 - 1,
+    Math.log1p(age ?? 365) - 6,
+    Math.log10(Math.max(p.tvl_usd, 1)) - 8,
+    Math.log1p(p.chains.length) - 1,
+    clampChg(p),
+    age === null ? 1 : 0,
+  ];
+}
+
+/** Rank AUC with tie handling. */
+function auc(scores: number[], y: number[]): number {
+  const pairs = scores.map((s, i) => [s, y[i]!] as const).sort((a, b) => a[0] - b[0]);
+  const ranks = new Array<number>(pairs.length).fill(0);
+  let i = 0;
+  while (i < pairs.length) {
+    let j = i;
+    while (j < pairs.length && pairs[j]![0] === pairs[i]![0]) j++;
+    for (let k = i; k < j; k++) ranks[k] = (i + 1 + j) / 2;
+    i = j;
+  }
+  const pos = y.reduce((s, v) => s + v, 0);
+  const neg = y.length - pos;
+  let sum = 0;
+  pairs.forEach(([, yy], k) => { if (yy === 1) sum += ranks[k]!; });
+  return (sum - (pos * (pos + 1)) / 2) / (pos * neg);
+}
+
+export interface Radar4 {
+  valueCoef: number[];
+  oddsCoef: number[];
+  validation: Validation;
+  trainValue: number[][];
+  trainOdds: number[][];
+  predict: (p: SnapshotProtocol) => { launch: number; odds: number; peer: number; implied: number };
+}
+
+/**
+ * Fit both models on the snapshot and check them held-out. Training sets are
+ * the eligible protocols only (never a set-aside product): value on those that
+ * already trade with a market cap, odds on all of them. Folds are deterministic
+ * (slug order, every 10th), so two runs write the same bytes.
+ */
+export function fitRadar4(snapshot: Snapshot): Radar4 {
+  const eligible = snapshot.protocols.filter((p) => !isExcludedProduct(p));
+  const valueTrain = eligible.filter((p) => !isPreToken(p) && p.mcap_usd !== null && p.mcap_usd > 0);
+  const peerFull = peerRateOf(eligible);
+  const valueCoef = fitHuber(
+    valueTrain.map(valueFeatures),
+    valueTrain.map((p) => Math.log10(p.mcap_usd!)),
+  );
+  const oddsCoef = fitLogistic(
+    eligible.map((p) => oddsFeatures(p, snapshot.as_of, peerFull(p))),
+    eligible.map((p) => (isPreToken(p) ? 0 : 1)),
+  );
+
+  // Odds: pooled 10-fold, peer rates recomputed inside each training fold.
+  const bySlug = [...eligible].sort((a, b) => (a.slug < b.slug ? -1 : 1));
+  const foldOf = new Map(bySlug.map((p, i) => [p.slug, i % 10]));
+  const oScores: number[] = [];
+  const oY: number[] = [];
+  for (let k = 0; k < 10; k++) {
+    const train = eligible.filter((p) => foldOf.get(p.slug) !== k);
+    const test = eligible.filter((p) => foldOf.get(p.slug) === k);
+    const peer = peerRateOf(train);
+    const w = fitLogistic(
+      train.map((p) => oddsFeatures(p, snapshot.as_of, peer(p))),
+      train.map((p) => (isPreToken(p) ? 0 : 1)),
+    );
+    for (const p of test) {
+      oScores.push(sigmoid(dot(w, oddsFeatures(p, snapshot.as_of, peer(p)))));
+      oY.push(isPreToken(p) ? 0 : 1);
+    }
+  }
+  const baseRate = oY.reduce((s, v) => s + v, 0) / oY.length;
+  const oddsBrier = oScores.reduce((s, v, i) => s + (v - oY[i]!) ** 2, 0) / oY.length;
+  const oddsBase = oY.reduce((s, v) => s + (baseRate - v) ** 2, 0) / oY.length;
+
+  // Value: walk-forward by listed_at, plus pooled 10-fold.
+  const wfTrain = valueTrain.filter((p) => p.listed_at !== null && p.listed_at < '2025-01-06');
+  const wfTest = valueTrain.filter((p) => p.listed_at !== null && p.listed_at >= '2025-01-06');
+  const wfCoef = fitHuber(wfTrain.map(valueFeatures), wfTrain.map((p) => Math.log10(p.mcap_usd!)));
+  const wfErrs = wfTest.map((p) => Math.abs(dot(wfCoef, valueFeatures(p)) - Math.log10(p.mcap_usd!)));
+  const vBySlug = [...valueTrain].sort((a, b) => (a.slug < b.slug ? -1 : 1));
+  const vFold = new Map(vBySlug.map((p, i) => [p.slug, i % 10]));
+  const vErrs: number[] = [];
+  for (let k = 0; k < 10; k++) {
+    const train = valueTrain.filter((p) => vFold.get(p.slug) !== k);
+    const test = valueTrain.filter((p) => vFold.get(p.slug) === k);
+    const w = fitHuber(train.map(valueFeatures), train.map((p) => Math.log10(p.mcap_usd!)));
+    for (const p of test) vErrs.push(Math.abs(dot(w, valueFeatures(p)) - Math.log10(p.mcap_usd!)));
+  }
+  const medX = (errs: number[]): number => {
+    const s = [...errs].sort((a, b) => a - b);
+    return 10 ** median(s);
+  };
+  const within2 = (errs: number[]): number =>
+    errs.filter((e) => e <= Math.log10(2)).length / Math.max(errs.length, 1);
+  const sortedErrs = [...vErrs].sort((a, b) => a - b);
+  const rangeFactor = 10 ** sortedErrs[Math.min(sortedErrs.length - 1, Math.floor(sortedErrs.length * 0.8))]!;
+
+  const validation: Validation = {
+    odds_auc_10fold: round4(auc(oScores, oY)),
+    odds_brier_10fold: round4(oddsBrier),
+    odds_brier_baseline: round4(oddsBase),
+    odds_n: eligible.length,
+    value_walkforward_median_x: round4(medX(wfErrs)),
+    value_walkforward_within_2x: round4(within2(wfErrs)),
+    value_walkforward_n: wfTest.length,
+    value_10fold_median_x: round4(medX(vErrs)),
+    value_10fold_within_2x: round4(within2(vErrs)),
+    value_n: valueTrain.length,
+    range_factor_80: round4(rangeFactor),
+  };
+
+  return {
+    valueCoef: valueCoef.map(round4),
+    oddsCoef: oddsCoef.map(round4),
+    validation,
+    trainValue: valueTrain.map((p) => [...valueFeatures(p).slice(1), Math.log10(p.mcap_usd!)]),
+    trainOdds: eligible.map((p) => [
+      ...oddsFeatures(p, snapshot.as_of, peerFull(p)).slice(1),
+      isPreToken(p) ? 0 : 1,
+    ]),
+    predict: (p) => {
+      const peer = peerFull(p);
+      const launch = 10 ** dot(valueCoef, valueFeatures(p));
+      const odds = sigmoid(dot(oddsCoef, oddsFeatures(p, snapshot.as_of, peer)));
+      return { launch, odds, peer, implied: Math.max(1, Math.round(launch * odds)) };
+    },
+  };
 }
